@@ -295,6 +295,37 @@ public sealed class ExportTests : IDisposable
     }
 
     [Fact]
+    public void A_bot_whose_build_does_not_report_the_connection_claims_nothing()
+    {
+        // The field is absent, not null. "connected" here would be the false reassurance of issue #3 all over again.
+        Put("run/instances/brokerA-49123893-Scout-old.json", """
+            {
+              "InstanceId": "Scout-old",
+              "BotName": "Scout",
+              "Pid": 1000,
+              "Broker": "brokerA",
+              "AccountId": 49123893,
+              "Symbols": ["EURUSD"],
+              "Role": "Primary",
+              "StartedUtc": "2026-12-01T15:39:00Z",
+              "LastSeenUtc": "2026-12-01T15:39:55Z",
+              "HealthyUtc": null
+            }
+            """);
+
+        Assert.Equal((null, null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
+    public void A_half_written_file_is_skipped_rather_than_failing()
+    {
+        Put("run/instances/brokerA-49123893-Scout-torn.json", "{ \"BotName\": \"Scout\", \"LastSeen");
+        PutInstance("Scout", "Scout-aaaaaa", "Primary", Now.AddSeconds(-5), null);
+
+        Assert.Equal(("up", null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
     public void No_instances_folder_reports_nothing_rather_than_failing()
     {
         Assert.Equal((null, null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));

@@ -149,18 +149,12 @@ public sealed class StatusReport(string tradebotHome, ISystemd systemd)
             ReadBrokerChoice());
     }
 
-    private static readonly JsonSerializerOptions InstanceJson = new()
-    {
-        PropertyNameCaseInsensitive = true,
-        Converters = { new JsonStringEnumConverter() },
-    };
-
     /// <summary>
     /// A bot's broker connection, as the bot itself last published it in its instance status file
     /// (open-code-pieces.md §3.1): "up" while it has a ready connection, "down" with the moment it lost one, and
-    /// null when nothing reports it — the bot is stopped, or runs a build older than the field. The Primary's file
-    /// wins, then the freshest; files not written for <see cref="InstanceRegistry.DeadAfter"/> belong to instances
-    /// that are gone and are ignored.
+    /// null when nothing reports it — the bot is stopped, or runs a build from before the field, which must read as
+    /// "unknown" and never as "connected". The Primary's file wins, then the freshest; files not written for
+    /// <see cref="InstanceRegistry.DeadAfter"/> belong to instances that are gone and are ignored.
     /// </summary>
     internal (string? Connection, DateTime? DownSince) ConnectionOf(string botName, DateTime nowUtc)
     {
@@ -171,23 +165,32 @@ public sealed class StatusReport(string tradebotHome, ISystemd systemd)
         var found = new List<(bool Primary, DateTime Seen, DateTime? Down)>();
         foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
         {
-            InstanceRecord? record;
             try
             {
-                record = JsonSerializer.Deserialize<InstanceRecord>(File.ReadAllText(file), InstanceJson);
+                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("BotName", out var bot) || bot.GetString() != botName
+                    || !root.TryGetProperty("LastSeenUtc", out var seenValue) || !seenValue.TryGetDateTime(out var seen)
+                    || nowUtc - seen >= InstanceRegistry.DeadAfter)
+                    continue;
+                // Absent, not null: a build older than the field. Saying "connected" there is exactly the
+                // false reassurance this change is meant to end (issue-log.md #3).
+                if (!root.TryGetProperty("DownSinceUtc", out var down))
+                    continue;
+                var primary = root.TryGetProperty("Role", out var role) && role.GetString() == "Primary";
+                found.Add((primary, seen, down.ValueKind == JsonValueKind.Null ? null : down.GetDateTime()));
             }
-            catch (Exception e) when (e is IOException or JsonException)
+            catch (Exception e) when (e is IOException or JsonException or FormatException)
             {
-                continue; // being written, or not ours to read
+                // being written, or not ours to read
             }
-            if (record is null || record.BotName != botName || nowUtc - record.LastSeenUtc >= InstanceRegistry.DeadAfter)
-                continue;
-            found.Add((record.Role == InstanceRole.Primary, record.LastSeenUtc, record.DownSinceUtc));
         }
 
-        if (found.OrderByDescending(x => x.Primary).ThenByDescending(x => x.Seen).FirstOrDefault() is { Seen.Ticks: > 0 } best)
-            return (best.Down is null ? "up" : "down", best.Down);
-        return (null, null);
+        if (found.Count == 0)
+            return (null, null);
+        var best = found.OrderByDescending(x => x.Primary).ThenByDescending(x => x.Seen).First();
+        return (best.Down is null ? "up" : "down", best.Down);
     }
 
     /// <summary>"brokerChoice" in ~/tradebot/config/dashboard.json; null until the owner has chosen (or the file is unreadable).</summary>
