@@ -4,7 +4,7 @@
 
 | Item | Value |
 |---|---|
-| Document version | v1.5 (08-Nov-2026) — history at the end |
+| Document version | v1.6 (30-Nov-2026) — history at the end |
 | Where the facts come from | `~/tradebot/logs/<broker>/<account>/` (`orders.csv`, `actions.csv`, `events.csv`), `~/tradebot/run/tm/`, and the broker itself (`dotnet run --project src/Trader.ListAccounts -- --positions`, read-only) |
 | Adding an issue | A new `## #n` section from the template at the end, a row in the table below, and a history row; link it from the bot documents it changed |
 
@@ -13,6 +13,7 @@
 | [1](#1-ic-markets-demo-in-a-margin-call-06-nov-2026) | 06-Nov-2026 | IC Markets demo | Too much exposure for the account: margin ran out, hedges were refused, five trades were left without protection, margin call at 92 % | Fixed (TM v1.9, Scout v1.7), running since 16:14 UTC 06-Nov: TM's margin rescue lifted the level to 122 % |
 | [2](#2-hedges-and-loss-limit-hit-by-the-daily-rollover-spread-05-nov-2026) | 05-Nov-2026 (found 08-Nov) | IC Markets and Pepperstone demos | At the daily rollover (22:00 UTC) the spread widens for minutes; buy-stop hedges filled on the spiking ask and TM's own rules (hedge stop, re-hedge, 3R loss limit) acted on the spike prices — 4 forex trades closed at the loss limit within 10 minutes of 22:00 | Fixed: live since 07-Nov-2026 19:39 UTC ([tm.md §5.2](bots/tm.md#52-spread-guard-and-trigger-on-the-other-side-planned-08-nov-2026), TM v1.14); first real rollover still to be watched |
 
+| [3](#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026) | 24-Nov-2026 (found 30-Nov) | both demos | A connect that never returned stopped both bots' reconnect loops: six days with no broker connection, while systemd, the instance registry and the dashboard all reported them running | Fixed by a restart 30-Nov 23:16 UTC; cause fixed in code ([open-code-pieces §3.1](open-code-pieces.md#31-a-connect-that-cannot-hang-and-the-watchdog-owner-30-nov-2026), v1.21) |
 ## #1 IC Markets demo in a margin call (06-Nov-2026)
 
 ### What happened, in general terms
@@ -178,6 +179,65 @@ Owner's choice: the stop orders' **trigger on the other side** for TM's hedges, 
 - Scout's picture: tag the whole trade's result instead of Scout's position? (owner to decide)
 - Watch the first rollovers with the fix: the Sunday reopening and Monday 22:00 UTC (`SpreadGuard` lines in TM's `events.csv`, no `LossLimit` within the window). Rewind does not send the trigger fields yet, so it was not used.
 
+## #3 Both bots six days off the broker without noticing (24-Nov-2026)
+
+### What happened, in general terms
+
+On the afternoon of 24-Nov the connection to `demo.ctraderapi.com` went bad for a few minutes. Both bots noticed and did the right thing: they logged the loss and started reconnecting with backoff. On one of those attempts the TCP/TLS connect neither completed nor failed — it simply never came back. That `await` was the last thing each bot's connection loop ever did. No log line, no further attempt, no give-up.
+
+Nothing else broke, which is why nobody saw it. Each process stayed alive and its instance-registry heartbeat kept being written every 10 seconds from a separate timer, so `systemctl status` said `active (running)`, the registry said Primary, and the dashboard's Status page said **running** for both bots — for six days. Scout placed no orders and saw no candles; TM managed nothing at all. 26 open positions (18 Pepperstone, 8 IC Markets) ran on their server-side stops and hedges alone from 24-Nov 14:48 UTC to 30-Nov 23:16 UTC.
+
+The one honest signal was in the heartbeat file: TM's `HealthyUtc`, the end-of-cycle report added in Open Code Pieces v1.17, was frozen at `2026-11-24T14:48:12Z`. Nothing read it.
+
+### The facts
+
+| | Value |
+|---|---|
+| Last finished TM management cycle | `2026-11-24T14:48:12Z` (`HealthyUtc` in `~/tradebot/run/instances/*-TM-56abe7.json`) |
+| TM's last log line | 24-Nov 14:49:47Z, `[ERR] TM disconnected: No connection to cTrader since 14:48:46Z; TM keeps trying` |
+| Scout's last log line | 24-Nov 14:52:45Z, `[INF] Connecting to demo.ctraderapi.com:5035 (TLS)` — reconnect attempt 4; no `Connected`, no attempt 5, ever |
+| Scout's log folders 25-Nov, 26-Nov, 30-Nov | `events.csv` only, holding nothing but the hourly `Siblings` line; no `setups.csv`, no `orders.csv`, no charts |
+| Processes | Scout PID 3945444 (started 22-Nov 17:29Z), TM PID 215803 (started 08-Nov 15:46Z) — both alive the whole time, heartbeats current |
+| What the dashboard showed | `status.json`: Scout `running`, TM `running`, "0 warnings/errors today" |
+| Laptop suspended | 26-Nov 15:15Z → 30-Nov 15:55Z (s2idle). **Not the cause** — the stall began two days earlier |
+| Found | 30-Nov ~23:00Z, when the owner asked for the status of the bots |
+
+### Timeline (UTC)
+
+| Time | What |
+|---|---|
+| 24-Nov 14:45 | IC Markets USDJPY spread guard on and off again — the line is already unhealthy |
+| 24-Nov 14:48:04 | TM: `account status not available (No reply to ProtoOAGetPositionUnrealizedPnLReq within 15 s)` |
+| 24-Nov 14:48:12 | TM's last finished management cycle |
+| 24-Nov 14:48:14 → 14:48:51 | Both bots: repeated `No reply to ProtoOAReconcileReq within 15 s`, then `Connection closed while sending` |
+| 24-Nov 14:49:47 | TM reports itself disconnected (Critical-level text, `[ERR]`), then goes quiet for six days |
+| 24-Nov 14:50:17 → 14:52:45 | Scout reconnects four times; attempts 1–3 fail with timeouts, attempt 4 logs `Connecting …` and never returns |
+| 26-Nov 15:15 | Laptop suspends (both bots already stalled) |
+| 30-Nov 15:55 | Laptop resumes; the dashboard timers fire before the WiFi is up and fail (unrelated, self-healing) |
+| 30-Nov 23:16:41 | Both services restarted |
+| 30-Nov 23:17:11 | TM connected and catching up: GBPJPY main and mirror hedges re-placed (hedge result +0.81R), then XTIUSD (+0.68R) and XBRUSD (+1.56R), each with fresh protection |
+| 30-Nov 23:17:49 → 23:18:14 | Scout loaded 505 H1 candles per symbol (720 for crypto) for all 18 symbols and drew 6 setup pictures, each with its reason |
+| 01-Dec 00:00:15 | Scout logs its first live setup rows again |
+
+### Causes
+
+1. **The connect had no time limit.** `CTraderSession.ConnectAsync` awaited `client.Connect()` with no timeout and no cancellation token. Every other step in the loop was bounded — requests time out after 15 s, a silent line is pinged after 40 s — so this was the one place where a half-open connection could park a bot forever. The backoff loop around it was correct and never got the chance to run.
+2. **Nothing watched the connection.** `ConnectionManager.DownSinceUtc` was already recorded, and TM already published `HealthyUtc`. No watchdog, pop-up or health check read either, so a bot that was running but working on nothing looked identical to a healthy one — to systemd, to the registry and to the dashboard.
+3. **Liveness was measured by the wrong thing.** The registry heartbeat runs on its own timer and proves only that the process exists. It kept saying "alive" with complete honesty while the part that matters was dead.
+
+### Solution (what changed, where)
+
+[Open Code Pieces §3.1](open-code-pieces.md#31-a-connect-that-cannot-hang-and-the-watchdog-owner-30-nov-2026) (v1.21), so every bot gets both at once:
+
+- **`ConnectTimeout`** (default 30 s) bounds the connect. On timeout the client is disposed, the socket with it, and the existing backoff retries — a hang becomes an ordinary retryable failure.
+- **`DownLimit`** (default 15 min) is the longest a bot may hold no ready connection. Past it the bot sends a **Critical** pop-up and exits 4; systemd restarts it 30 s later. The watchdog runs on its own timer beside the bot's work, so a hang anywhere in the connection loop still ends the process.
+
+### Still open
+
+- The dashboard reports a bot as running from its process and heartbeat alone. It should show the connection — `DownSinceUtc` is there to export ([open-code-pieces §9](open-code-pieces.md#9-open-items)).
+- Six days of market went unseen; nothing can reconstruct it. Scout also logs no setup rows for the events it replays on a restart, so setups found during an outage reach the dashboard only once a live event touches them.
+- Why the connect half-opened at all is unexplained — most likely the laptop's WiFi dropping mid-handshake. The timeout makes the cause harmless rather than answering it.
+
 ## History
 
 | Version | Date | Change |
@@ -188,6 +248,7 @@ Owner's choice: the stop orders' **trigger on the other side** for TM's hedges, 
 | v1.3 | 08 Nov 2026 | **#2** rollover spread: hedges and TM's loss limit hit by the 22:00 UTC spread spike (GBPUSD −$95 whole trade; 4 such trades 03–05 Nov); fix designed in tm.md §5.2 |
 | v1.4 | 08 Nov 2026 | #2: fix built and tested (TM v1.13), not deployed yet |
 | v1.5 | 08 Nov 2026 | #2: fix live since 07-Nov 19:39 UTC (TM v1.14) |
+| v1.6 | 30 Nov 2026 | **#3** both bots six days off the broker (24–30 Nov) behind an unbounded connect, reported as running the whole time; restarted, and the cause fixed in Open Code Pieces v1.21 §3.1 (connect timeout + stall watchdog) |
 
 ## Template
 

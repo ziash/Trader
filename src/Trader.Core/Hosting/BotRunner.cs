@@ -60,6 +60,7 @@ public static class BotRunner
     public const int ExitFatal = 1;     // secrets/config problem or fatal API problem
     public const int ExitUsage = 2;     // bad command-line options
     public const int ExitCrash = 3;     // unexpected error (a bug)
+    public const int ExitStalled = 4;   // no broker connection for too long; the service restarts us (§3.1)
 
     public const string Usage =
         "Common options:\n" +
@@ -173,7 +174,10 @@ public static class BotRunner
                 SimulateDropAfter = parsed.TestDropAfter,
             });
 
-            await run(new BotContext(identity, log, tap, connection, path, parsed.Rest, notify), stop.Token);
+            // The watchdog runs beside the bot's own work, on its own timer, so a hang in the connection loop
+            // still ends the process (open-code-pieces.md §3.1).
+            var context = new BotContext(identity, log, tap, connection, path, parsed.Rest, notify);
+            await RunTogetherAsync(stop.Token, ct => run(context, ct), connection.WatchdogAsync);
             log.Information("{BotName} stopped", botName);
             return ExitOk;
         }
@@ -196,6 +200,20 @@ public static class BotRunner
         {
             log.Fatal("{Message}. Stopping.", ex.Message);
             return ExitFatal;
+        }
+        catch (ConnectionStalledException ex)
+        {
+            // Exit 4 is not in the services' RestartPreventExitStatus, so systemd starts the bot again (§3.1).
+            log.Fatal("{Message}; ending so the service starts {BotName} fresh", ex.Message, botName);
+            try
+            {
+                notify.Value.Critical("ConnectionStalled", $"{botName} restarting: no broker connection", ex.Message);
+            }
+            catch (NotificationConfigException problem)
+            {
+                log.Error("Could not announce the restart: {Message}", problem.Message); // the exit code still has to be 4
+            }
+            return ExitStalled;
         }
         catch (Exception ex)
         {

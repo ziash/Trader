@@ -5,7 +5,7 @@ The reusable code every bot is built from: connection, tokens, orders, prices an
 | Item | Value |
 |---|---|
 | Status | **In use** by Scout, TM, the Audit Bot and the Dashboard export (`Trader.DashboardExport`) |
-| Document version | v1.20 (09-Nov-2026) — history in §10 |
+| Document version | v1.21 (30-Nov-2026) — history in §10 |
 | Code | [`src/Trader.Core`](../src/Trader.Core), template bot [`src/Trader.SampleBot`](../src/Trader.SampleBot) |
 | Tests | [`tests/Trader.Core.Tests`](../tests/Trader.Core.Tests) |
 
@@ -20,7 +20,7 @@ The functions every bot needs are written **once**; bots never copy them. Each b
 | Start-up and shut-down | Common options, logging, secrets (demo only), clean stop on Ctrl+C / SIGTERM, exit codes, running several jobs together | `Hosting/BotRunner` | all |
 | Identity and labels | Instance ID (`<BotName>-<6hex>`), order labels, parsing labels back | `Hosting/BotIdentity` | all |
 | Instance registry | One Primary per bot per account; status files; slots (§6) | `Hosting/InstanceRegistry` | Audit Bot, TM |
-| Connection | Stay connected: heartbeat, dead-line ping, reconnect with backoff, account auth, token refresh (§3); since when it has been down (`DownSinceUtc`); demo host or a replay broker on localhost (§3) | `OpenApi/ConnectionManager`, `CTraderSession.ConnectAsync` | all (down time: TM) |
+| Connection | Stay connected: heartbeat, dead-line ping, reconnect with backoff, account auth, token refresh (§3); since when it has been down (`DownSinceUtc`); a connect that cannot hang and a watchdog that ends a bot off the broker too long, so systemd restarts it (§3.1); demo host or a replay broker on localhost (§3) | `OpenApi/ConnectionManager`, `CTraderSession.ConnectAsync` | all (down time: TM) |
 | Requests | Market orders, **stop and limit orders (with stop-loss / take-profit for their position), moving and cancelling them, setting / removing a position's stop-loss (fixed or trailing) and take-profit**, closing by `positionId`, reconcile, symbols, spots, live trendbars, **historical candles** (paced to 2 requests/s per connection by `OpenApi/RequestPacer`; Spotware's limit is 5); an optional **trigger method** on stop orders, their amendment and a position's stop-loss (e.g. `DoubleOpposite`: a buy-stop fires on the bid, two prices in a row — tm.md §5.2) | `OpenApi/CTraderSession` | Audit Bot (market, close, reconcile), TM (all) |
 | Account status | **Balance, equity, margin used and free, margin level** (`AccountStatus`, the broker's SUM / MAX / NET rule for hedged accounts), each position's open result (`GetUnrealizedPnLAsync`; the request is newer than the library and written by hand in `UnrealizedPnLMessages.cs`), and the margin a new order would hold (`GetExpectedMarginAsync`). Read-only ([issue-log.md #1](issue-log.md#1-ic-markets-demo-in-a-margin-call-06-nov-2026)) | `OpenApi/AccountStatus`, `CTraderSession.GetAccountStatusAsync` | TM, Scout, ListAccounts, Dashboard export |
 | Trade history | Every **deal** (fill: price, volume, profit, swap, commission, balance after a close) and every **order** with its label over a time range — `GetDealsAsync`, `GetOrdersAsync` (`ProtoOADealListReq`, `ProtoOAOrderListReq`). The broker serves one week per request; longer ranges are asked week by week, and a week cut short ("has more") again in halves. Closing orders carry the position's label, so each deal's owner and trade can be told. Read-only ([dashboard.md §3.2](dashboard/dashboard.md#32-the-account-snapshot-read-only)) | `CTraderSession.GetDealsAsync` / `GetOrdersAsync` | Dashboard export |
@@ -47,6 +47,19 @@ Still to come when a bot needs it: respect the request-rate budget when many ord
 - Access token lasts about 30 days; the bot renews it with the refresh token and must save the new refresh token each time (the old one is invalidated).
 - *(step 2)* Token refresh runs over the same Protobuf connection (`ProtoOARefreshTokenReq`), when the token has under 7 days left, when its expiry is unknown, or when the server rejects it. The new pair and its expiry (`CTRADER_ACCESS_TOKEN_EXPIRES_UTC`) are written to `secrets.env` atomically (temp file, then rename; mode 600), under a lock file (`secrets.env.lock`) so only one instance refreshes at a time. First refresh 17-Oct-2026: the server returned a lifetime of about 30 days 10 h (expires 16-Nov-2026).
 - *(step 2)* Heartbeats: the bot sends one at least every 10 s when idle; the server sends its own only after about 30 s without traffic. Dead-line rule: after 40 s with nothing received the bot sends a ping (`ProtoOAVersionReq`); no reply within 10 s → reconnect. Reconnect waits 1, 2, 4 … up to 60 s (+ up to 20 % random jitter), then authenticates the app and every account again.
+
+### 3.1 A connect that cannot hang, and the watchdog (owner, 30-Nov-2026)
+
+From [issue #3](issue-log.md#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026): Scout and TM each sat for six days with a dead connection, and nothing noticed. Two rules now close that hole.
+
+| Rule | What it does | Where |
+|---|---|---|
+| **Every connect is bounded** | `ConnectTimeout` (default 30 s) limits the TCP/TLS connect itself. It used to be the one step with no limit: when the connect neither finished nor failed, the reconnect loop stopped there for good — no log line, no retry, no give-up. A timeout now ends it, the client is disposed (the socket with it), and the loop backs off and tries again like any other failure | `ConnectionOptions.ConnectTimeout`, `CTraderSession.ConnectAsync` |
+| **A bot off the broker too long ends itself** | `DownLimit` (default 15 min) is the longest the bot may go with no ready connection — `DownSinceUtc` set, which also covers a bot that never connects after a start. Past it the bot sends a **Critical** pop-up and exits 4, and systemd restarts it 30 s later (`Restart=on-failure`, and 4 is not in `RestartPreventExitStatus=1 2`). The watchdog runs on its own timer beside the bot's own work, so a hang anywhere in the connection loop still ends the process | `ConnectionOptions.DownLimit`, `ConnectionManager.WatchdogAsync`, `BotRunner` (`ExitStalled` = 4) |
+
+Why ending the process is the right answer: a bot that cannot reach the broker cannot do its job, and a fresh process starts from a known state — new socket, new authentication, detectors rebuilt from history. A restart loop while the network is really down is harmless (one attempt every ~15 min, each one logged and announced) and stops by itself when the line comes back.
+
+What this does **not** fix: the six days of market the bots did not see are simply gone, and a restart still logs no setup rows for the events it replays ([scout.md §3](bots/scout/scout.md)). Showing a bot's connection state on the dashboard — `DownSinceUtc` is already there to read — is a separate step (§9).
 
 > **Library risk:** `cTrader.OpenAPI.Net` v1.4.4 was last published in 2022 and targets .NET 6, with old dependencies. It runs on .NET 10, so the Audit Bot was built with it. Fallback if it causes problems: generate C# classes from Spotware's `.proto` files and write a thin TLS client.
 >
@@ -111,6 +124,7 @@ Every bot writes its logs as CSV in the shared format ([shared §5](shared.md#5-
 - Accepted risk: if the connection drops after the server has refreshed the tokens but before the reply arrives, the new pair is lost and the old refresh token no longer works. The bot then stops with a clear message; fix by getting new tokens in the Open API Playground. Rare (refresh about once a month).
 - Outside this repo: pack the code as a versioned NuGet package in `~/tradebot/packages` and reference a fixed version, rather than copying the folder.
 - Request-rate budget for bots that modify many orders at once (§2).
+- The dashboard's Status page reports a bot as running from its process and heartbeat alone, so a bot with no broker connection still reads "running" (issue #3). `ConnectionManager.DownSinceUtc` is the value to export (§3.1).
 
 ## 10. History
 
@@ -139,3 +153,4 @@ Every bot writes its logs as CSV in the shared format ([shared §5](shared.md#5-
 | v1.18 | 08 Nov 2026 | `AccountStatus.MarginMode`, `MarginOf` (one position) and `Combine` (a symbol's two sides by the broker's rule) |
 | v1.19 | 09 Nov 2026 | §3: `LockStep`, the bots' switch for a whole-account replay on Rewind |
 | v1.20 | 09 Nov 2026 | §3: a replay's turn and the moment Scout asks for a candle (`CandleReadDelay`) |
+| v1.21 | 30 Nov 2026 | **§3.1 a connect that cannot hang, and the watchdog** (owner, [issue #3](issue-log.md#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026)): `ConnectTimeout` (30 s) bounds the one step that had no limit, and `DownLimit` (15 min) ends a bot that has had no ready connection for that long, with a Critical pop-up and exit 4, so systemd restarts it |

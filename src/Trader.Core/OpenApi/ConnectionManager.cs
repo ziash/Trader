@@ -9,6 +9,12 @@ namespace Trader.Core.OpenApi;
 /// <summary>A problem that reconnecting cannot fix (bad client ID/secret, refresh token rejected). The bot should stop.</summary>
 public sealed class FatalConnectionException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>
+/// The bot has had no ready connection for longer than <see cref="ConnectionOptions.DownLimit"/>
+/// (open-code-pieces.md §3.1, issue-log.md #3). The bot ends so the service starts it fresh.
+/// </summary>
+public sealed class ConnectionStalledException(string message) : Exception(message);
+
 /// <summary>A demo trading account authenticated on the connection.</summary>
 public sealed record TradingAccount(long CtidTraderAccountId, long TraderLogin);
 
@@ -26,6 +32,15 @@ public sealed class ConnectionOptions
 
     /// <summary>How often the token expiry is checked and the status line is logged.</summary>
     public TimeSpan HousekeepingInterval { get; init; } = TimeSpan.FromHours(1);
+
+    /// <summary>The longest the TCP/TLS connect itself may take (open-code-pieces.md §3.1).</summary>
+    public TimeSpan ConnectTimeout { get; init; } = CTraderSession.DefaultConnectTimeout;
+
+    /// <summary>
+    /// The longest the bot may have no ready connection before it ends itself so the service restarts it
+    /// (open-code-pieces.md §3.1). Counts from the start too, not only from a loss. Zero or less turns the watchdog off.
+    /// </summary>
+    public TimeSpan DownLimit { get; init; } = TimeSpan.FromMinutes(15);
 
     /// <summary>Diagnostic only: drop the connection this long after each connect, to test reconnecting.</summary>
     public TimeSpan? SimulateDropAfter { get; init; }
@@ -79,7 +94,7 @@ public sealed class ConnectionManager(string secretsPath, TraderSecrets secrets,
             string reason;
             try
             {
-                session = await CTraderSession.ConnectAsync(_secrets, log);
+                session = await CTraderSession.ConnectAsync(_secrets, log, _options.ConnectTimeout, ct);
                 session.MessageReceived += OnSessionMessage;
 
                 await AuthenticateApplicationAsync(session);
@@ -155,6 +170,34 @@ public sealed class ConnectionManager(string secretsPath, TraderSecrets secrets,
         }
 
         log.Event("Stopped").Information("Connection manager stopped");
+    }
+
+    /// <summary>
+    /// Ends the bot when it has had no ready connection for <see cref="ConnectionOptions.DownLimit"/>
+    /// (open-code-pieces.md §3.1): a Critical pop-up and <see cref="ConnectionStalledException"/>, so the service
+    /// starts it fresh. Run it beside the bot's own work (<see cref="Hosting.BotRunner"/> does), on its own timer,
+    /// so a hang anywhere in <see cref="RunAsync"/> still ends the process.
+    /// </summary>
+    public Task WatchdogAsync(CancellationToken ct) =>
+        WatchdogAsync(() => DownSinceUtc, () => DateTime.UtcNow, _options.DownLimit, Tick, ct);
+
+    internal static async Task WatchdogAsync(
+        Func<DateTime?> downSince, Func<DateTime> utcNow, TimeSpan limit, TimeSpan check, CancellationToken ct)
+    {
+        if (limit <= TimeSpan.Zero)
+        {
+            // Off, but this job must still outlive the bot's own work: BotRunner stops everything as soon as any
+            // one job ends, so simply returning here would shut the bot down.
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return;
+        }
+        while (true)
+        {
+            await Task.Delay(check, ct);
+            if (downSince() is { } since && utcNow() - since >= limit)
+                throw new ConnectionStalledException(
+                    $"No ready connection for {(utcNow() - since).TotalMinutes:0} min (since {since:HH:mm}Z)");
+        }
     }
 
     private async Task AuthenticateApplicationAsync(CTraderSession session)

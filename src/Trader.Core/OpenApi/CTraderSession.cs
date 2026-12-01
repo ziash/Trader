@@ -77,11 +77,16 @@ public sealed class CTraderSession : IAsyncDisposable
 
     public string Host => _client.Host;
 
+    /// <summary>The longest a connect may take when the caller names no limit (open-code-pieces.md §3.1).</summary>
+    public static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Connects to the demo host, or for <see cref="ApiEnvironment.Replay"/> to the replay broker named in the secrets
     /// file — localhost only, checked again here (open-code-pieces.md §3). Live is never accepted.
+    /// The connect itself is bounded by <paramref name="connectTimeout"/> (open-code-pieces.md §3.1).
     /// </summary>
-    public static async Task<CTraderSession> ConnectAsync(TraderSecrets secrets, ILogger log)
+    public static async Task<CTraderSession> ConnectAsync(
+        TraderSecrets secrets, ILogger log, TimeSpan? connectTimeout = null, CancellationToken ct = default)
     {
         var (host, port) = secrets.Environment switch
         {
@@ -101,7 +106,7 @@ public sealed class CTraderSession : IAsyncDisposable
             client is ReplayClient ? ", replay authority " + secrets.CaFile : "");
         try
         {
-            await client.Connect();
+            await ConnectWithinAsync(client.Connect, host, port, connectTimeout ?? DefaultConnectTimeout, ct);
         }
         catch
         {
@@ -110,6 +115,23 @@ public sealed class CTraderSession : IAsyncDisposable
         }
         log.Event("Connected").Information("Connected");
         return session;
+    }
+
+    /// <summary>
+    /// The connect bounded by a time limit (open-code-pieces.md §3.1, issue-log.md #3). It used to be the one step with
+    /// no limit: a TCP/TLS connect that neither finished nor failed parked the whole reconnect loop for good. A timeout
+    /// does not stop the underlying attempt, so the caller disposes the client, which closes the socket.
+    /// </summary>
+    internal static async Task ConnectWithinAsync(Func<Task> connect, string host, int port, TimeSpan timeout, CancellationToken ct)
+    {
+        try
+        {
+            await connect().WaitAsync(timeout, ct);
+        }
+        catch (TimeoutException)
+        {
+            throw new TimeoutException($"No connection to {host}:{port} within {timeout.TotalSeconds:0.#} s");
+        }
     }
 
     /// <summary>Authenticates the application (client ID + secret). Must be the first request.</summary>
