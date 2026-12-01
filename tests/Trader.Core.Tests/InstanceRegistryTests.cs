@@ -22,6 +22,36 @@ public sealed class InstanceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void The_status_file_carries_the_bots_broker_connection()
+    {
+        // So another process can tell a bot that is running from one that is working (open-code-pieces.md §3.1).
+        using var a = Make("AuditBot-aaaaaa", ("brokerA", 49123893));
+        DateTime? down = null;
+        a.ConnectionDownSince = () => down;
+
+        a.Check();
+        var file = Path.Combine(_dir, "brokerA-49123893-AuditBot-aaaaaa.json");
+        using (var connected = JsonDocument.Parse(File.ReadAllText(file)))
+            Assert.Equal(JsonValueKind.Null, connected.RootElement.GetProperty("DownSinceUtc").ValueKind);
+
+        down = _now;
+        _now = _now.AddSeconds(InstanceRegistry.HeartbeatInterval.TotalSeconds + 1);
+        a.Check();
+        using (var lost = JsonDocument.Parse(File.ReadAllText(file)))
+            Assert.Equal(down.Value, lost.RootElement.GetProperty("DownSinceUtc").GetDateTime());
+    }
+
+    [Fact]
+    public void A_bot_that_reports_no_connection_leaves_the_field_null()
+    {
+        using var a = Make("AuditBot-aaaaaa", ("brokerA", 49123893));
+        a.Check(); // ConnectionDownSince never set
+
+        using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(_dir, "brokerA-49123893-AuditBot-aaaaaa.json")));
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("DownSinceUtc").ValueKind);
+    }
+
+    [Fact]
     public void First_instance_is_Primary_second_is_Passive_and_both_see_each_other()
     {
         using var a = Make("AuditBot-aaaaaa", ("brokerA", 1));

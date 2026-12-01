@@ -43,14 +43,17 @@ function StatusBody() {
   );
 }
 
-function Units({ units, zone }: { units: StatusUnit[]; zone: TimeZoneChoice }) {
+/** One card per bot and timer. Exported for the tests (dashboard.md §2.6). */
+export function Units({ units, zone }: { units: StatusUnit[]; zone: TimeZoneChoice }) {
   const when = (v: string | null | undefined) => shortStamp(parseUtc(v), zone);
   return (
     <div className="grid-tiles" style={{ padding: 16 }}>
       {units.map((u) => {
         const rows: [string, string][] =
           u.kind === "bot"
-            ? [[u.state === "running" ? "Since" : "Stopped", when(u.since_utc)], ["Build", u.build ?? "—"], ["Last log line", when(u.last_log_utc)]]
+            ? [[u.state === "running" ? "Since" : "Stopped", when(u.since_utc)], ["Build", u.build ?? "—"],
+               ["Broker", u.connection === "down" ? `no connection since ${when(u.down_since_utc)}` : u.connection === "up" ? "connected" : "—"],
+               ["Last log line", when(u.last_log_utc)]]
             : [["Kind", `timer, ${u.schedule ?? ""}`.replace(/, $/, "")], ["Last", `${when(u.last_run_utc)}${u.last_result === "failed" ? " ✕ failed" : u.last_result === "ok" ? " ✓" : ""}`], ["Next", when(u.next_run_utc)]];
         return (
           <section key={u.name} className="card" aria-label={u.name} style={{ padding: 16, display: "flex", flexDirection: "column", gap: 10, boxShadow: "none" }}>
@@ -67,6 +70,7 @@ function Units({ units, zone }: { units: StatusUnit[]; zone: TimeZoneChoice }) {
               <div style={{ display: "flex", gap: 8 }}>
                 <span className={`chip ${u.errors_today ? "t-red" : "t-plain"}`}>✕ {u.errors_today ?? 0} errors</span>
                 <span className={`chip ${u.warnings_today ? "t-amber" : "t-plain"}`}>▲ {u.warnings_today ?? 0} warnings</span>
+                {u.connection === "down" && <span className="chip t-red">✕ no broker connection</span>}
               </div>
             )}
           </section>

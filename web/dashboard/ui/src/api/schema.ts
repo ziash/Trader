@@ -898,6 +898,13 @@ export interface components {
                 /** @enum {string|null} */
                 last_result?: "ok" | "failed" | null;
                 next_run_utc?: string | null;
+                /**
+                 * @description a bot's broker connection (dashboard.md §2.6); null when nothing reports it
+                 * @enum {string|null}
+                 */
+                connection?: "up" | "down" | null;
+                /** @description since when that bot has had no connection; set only with connection=down */
+                down_since_utc?: string | null;
             }[];
             /** @description today's warnings and errors, the newest 20 */
             events?: {

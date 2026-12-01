@@ -133,6 +133,8 @@ return await BotRunner.RunAsync(ScoutConfig.BotName, args, async (bot, ct) =>
 
     var events = new CsvEventSink();
     var registry = new InstanceRegistry(TradebotPaths.Instances, bot.Identity, bot.Log);
+    // The Status page tells a bot that is running from one that is working (open-code-pieces.md §3.1).
+    registry.ConnectionDownSince = () => bot.Connection.DownSinceUtc;
     var writers = new List<DailyCsvWriter>();
     var scouts = new List<AccountScout>();
     foreach (var a in config.Accounts)

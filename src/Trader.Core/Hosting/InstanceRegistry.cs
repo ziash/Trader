@@ -26,7 +26,11 @@ public sealed record InstanceRecord(
     InstanceRole Role,
     DateTime StartedUtc,
     DateTime LastSeenUtc,
-    DateTime? HealthyUtc = null);
+    DateTime? HealthyUtc = null,
+
+    /// <summary>Since when the bot has had no ready broker connection; null while it has one, and absent from a
+    /// build that does not report it (open-code-pieces.md §3.1).</summary>
+    DateTime? DownSinceUtc = null);
 
 /// <summary>How this instance sees one account at one moment.</summary>
 /// <param name="Siblings">Live instances of the same bot on the same account, this one included, oldest first.</param>
@@ -99,6 +103,14 @@ public sealed class InstanceRegistry : IDisposable
 
     /// <summary>Raised when this instance becomes Primary or Passive on an account (after the first check).</summary>
     public event Action<long, InstanceRole>? RoleChanged;
+
+    /// <summary>
+    /// Where the heartbeat reads the bot's broker connection from — normally
+    /// <c>() =&gt; bot.Connection.DownSinceUtc</c> (open-code-pieces.md §3.1). The value goes into every status file this
+    /// instance writes, so another process can tell a bot that is merely running from one that is working. Null (not
+    /// set) leaves the field out: the connection is then simply not reported.
+    /// </summary>
+    public Func<DateTime?>? ConnectionDownSince { get; set; }
 
     /// <summary>Registers an account. Call before <see cref="RunAsync"/> or <see cref="Check"/>.</summary>
     public void Register(string broker, long accountId, IReadOnlyList<string> symbols)
@@ -236,7 +248,8 @@ public sealed class InstanceRegistry : IDisposable
 
     private void WriteStatus(Registration r, DateTime now)
     {
-        var record = new InstanceRecord(_identity.InstanceId, _identity.BotName, _pid, r.Broker, r.AccountId, r.Symbols, r.Role, _startedUtc, now, r.HealthyUtc);
+        var record = new InstanceRecord(_identity.InstanceId, _identity.BotName, _pid, r.Broker, r.AccountId, r.Symbols,
+            r.Role, _startedUtc, now, r.HealthyUtc, ConnectionDownSince?.Invoke());
         var path = StatusPath(r);
         var tmp = path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(record, Json));

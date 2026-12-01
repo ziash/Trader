@@ -49,6 +49,8 @@ return await BotRunner.RunAsync(TmConfig.BotName, args, async (bot, ct) =>
     var feed = new PriceFeed();
     var events = new CsvEventSink();
     var registry = new InstanceRegistry(TradebotPaths.Instances, bot.Identity, bot.Log);
+    // The Status page tells a bot that is running from one that is working (open-code-pieces.md §3.1).
+    registry.ConnectionDownSince = () => bot.Connection.DownSinceUtc;
     var writers = new List<DailyCsvWriter>();
     var managers = new List<AccountManager>();
     foreach (var a in config.Accounts)

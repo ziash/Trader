@@ -5,7 +5,7 @@ The reusable code every bot is built from: connection, tokens, orders, prices an
 | Item | Value |
 |---|---|
 | Status | **In use** by Scout, TM, the Audit Bot and the Dashboard export (`Trader.DashboardExport`) |
-| Document version | v1.21 (30-Nov-2026) — history in §10 |
+| Document version | v1.22 (01-Dec-2026) — history in §10 |
 | Code | [`src/Trader.Core`](../src/Trader.Core), template bot [`src/Trader.SampleBot`](../src/Trader.SampleBot) |
 | Tests | [`tests/Trader.Core.Tests`](../tests/Trader.Core.Tests) |
 
@@ -19,7 +19,7 @@ The functions every bot needs are written **once**; bots never copy them. Each b
 |---|---|---|---|
 | Start-up and shut-down | Common options, logging, secrets (demo only), clean stop on Ctrl+C / SIGTERM, exit codes, running several jobs together | `Hosting/BotRunner` | all |
 | Identity and labels | Instance ID (`<BotName>-<6hex>`), order labels, parsing labels back | `Hosting/BotIdentity` | all |
-| Instance registry | One Primary per bot per account; status files; slots (§6) | `Hosting/InstanceRegistry` | Audit Bot, TM |
+| Instance registry | One Primary per bot per account; status files; slots (§6); each file also carries what the bot last finished (`HealthyUtc`) and since when it has had no broker connection (`DownSinceUtc`, §3.1), so another process can read both | `Hosting/InstanceRegistry` | Audit Bot, TM |
 | Connection | Stay connected: heartbeat, dead-line ping, reconnect with backoff, account auth, token refresh (§3); since when it has been down (`DownSinceUtc`); a connect that cannot hang and a watchdog that ends a bot off the broker too long, so systemd restarts it (§3.1); demo host or a replay broker on localhost (§3) | `OpenApi/ConnectionManager`, `CTraderSession.ConnectAsync` | all (down time: TM) |
 | Requests | Market orders, **stop and limit orders (with stop-loss / take-profit for their position), moving and cancelling them, setting / removing a position's stop-loss (fixed or trailing) and take-profit**, closing by `positionId`, reconcile, symbols, spots, live trendbars, **historical candles** (paced to 2 requests/s per connection by `OpenApi/RequestPacer`; Spotware's limit is 5); an optional **trigger method** on stop orders, their amendment and a position's stop-loss (e.g. `DoubleOpposite`: a buy-stop fires on the bid, two prices in a row — tm.md §5.2) | `OpenApi/CTraderSession` | Audit Bot (market, close, reconcile), TM (all) |
 | Account status | **Balance, equity, margin used and free, margin level** (`AccountStatus`, the broker's SUM / MAX / NET rule for hedged accounts), each position's open result (`GetUnrealizedPnLAsync`; the request is newer than the library and written by hand in `UnrealizedPnLMessages.cs`), and the margin a new order would hold (`GetExpectedMarginAsync`). Read-only ([issue-log.md #1](issue-log.md#1-ic-markets-demo-in-a-margin-call-06-nov-2026)) | `OpenApi/AccountStatus`, `CTraderSession.GetAccountStatusAsync` | TM, Scout, ListAccounts, Dashboard export |
@@ -59,7 +59,9 @@ From [issue #3](issue-log.md#3-both-bots-six-days-off-the-broker-without-noticin
 
 Why ending the process is the right answer: a bot that cannot reach the broker cannot do its job, and a fresh process starts from a known state — new socket, new authentication, detectors rebuilt from history. A restart loop while the network is really down is harmless (one attempt every ~15 min, each one logged and announced) and stops by itself when the line comes back.
 
-What this does **not** fix: the six days of market the bots did not see are simply gone, and a restart still logs no setup rows for the events it replays ([scout.md §3](bots/scout/scout.md)). Showing a bot's connection state on the dashboard — `DownSinceUtc` is already there to read — is a separate step (§9).
+**Where the state can be read.** `DownSinceUtc` lives inside the bot's own process, so the bot publishes it: the instance registry writes it into the status file of every account it heartbeats (`ConnectionDownSince`, set once by the bot). Any other process can then see that a bot is running but off the broker — the dashboard's Status page does ([dashboard.md §2.6](dashboard/dashboard.md)).
+
+What this does **not** fix: the six days of market the bots did not see are simply gone, and a restart still logs no setup rows for the events it replays ([scout.md §3](bots/scout/scout.md)).
 
 > **Library risk:** `cTrader.OpenAPI.Net` v1.4.4 was last published in 2022 and targets .NET 6, with old dependencies. It runs on .NET 10, so the Audit Bot was built with it. Fallback if it causes problems: generate C# classes from Spotware's `.proto` files and write a thin TLS client.
 >
@@ -124,7 +126,6 @@ Every bot writes its logs as CSV in the shared format ([shared §5](shared.md#5-
 - Accepted risk: if the connection drops after the server has refreshed the tokens but before the reply arrives, the new pair is lost and the old refresh token no longer works. The bot then stops with a clear message; fix by getting new tokens in the Open API Playground. Rare (refresh about once a month).
 - Outside this repo: pack the code as a versioned NuGet package in `~/tradebot/packages` and reference a fixed version, rather than copying the folder.
 - Request-rate budget for bots that modify many orders at once (§2).
-- The dashboard's Status page reports a bot as running from its process and heartbeat alone, so a bot with no broker connection still reads "running" (issue #3). `ConnectionManager.DownSinceUtc` is the value to export (§3.1).
 
 ## 10. History
 
@@ -154,3 +155,4 @@ Every bot writes its logs as CSV in the shared format ([shared §5](shared.md#5-
 | v1.19 | 09 Nov 2026 | §3: `LockStep`, the bots' switch for a whole-account replay on Rewind |
 | v1.20 | 09 Nov 2026 | §3: a replay's turn and the moment Scout asks for a candle (`CandleReadDelay`) |
 | v1.21 | 30 Nov 2026 | **§3.1 a connect that cannot hang, and the watchdog** (owner, [issue #3](issue-log.md#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026)): `ConnectTimeout` (30 s) bounds the one step that had no limit, and `DownLimit` (15 min) ends a bot that has had no ready connection for that long, with a Critical pop-up and exit 4, so systemd restarts it |
+| v1.22 | 01 Dec 2026 | §3.1, §6: the instance registry publishes the bot's connection state (`InstanceRecord.DownSinceUtc`, fed by `InstanceRegistry.ConnectionDownSince`), so another process can tell a bot that is running from one that is working. Closes the §9 item left by v1.21 |

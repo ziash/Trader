@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Trader.Core.Hosting;
 using Trader.DashboardExport;
 
 namespace Trader.DashboardExport.Tests;
@@ -221,4 +222,82 @@ public sealed class ExportTests : IDisposable
         Assert.Contains("\"errors_today\": 1", json);
         Assert.Contains("\"controls\": []", json);
     }
+    // ── A bot's broker connection on the Status page (dashboard.md §2.6, issue-log.md #3) ──────────────────────
+
+    private static readonly DateTime Now = new(2026, 12, 1, 15, 40, 0, DateTimeKind.Utc);
+
+    /// <summary>One instance status file as InstanceRegistry writes it.</summary>
+    private void PutInstance(string bot, string instance, string role, DateTime seen, DateTime? downSince, long account = 49123893)
+    {
+        var down = downSince is { } d ? $"\"{d:yyyy-MM-ddTHH:mm:ss}Z\"" : "null";
+        Put($"run/instances/brokerA-{account}-{instance}.json", $$"""
+            {
+              "InstanceId": "{{instance}}",
+              "BotName": "{{bot}}",
+              "Pid": 1000,
+              "Broker": "brokerA",
+              "AccountId": {{account}},
+              "Symbols": ["EURUSD"],
+              "Role": "{{role}}",
+              "StartedUtc": "2026-12-01T15:39:00Z",
+              "LastSeenUtc": "{{seen:yyyy-MM-ddTHH:mm:ss}}Z",
+              "HealthyUtc": null,
+              "DownSinceUtc": {{down}}
+            }
+            """);
+    }
+
+    [Fact]
+    public void A_connected_bot_reports_its_connection_up()
+    {
+        PutInstance("Scout", "Scout-aaaaaa", "Primary", Now.AddSeconds(-5), null);
+
+        Assert.Equal(("up", null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
+    public void A_bot_that_is_running_but_off_the_broker_reports_down_and_since_when()
+    {
+        // The six-day case: the process is alive and heartbeating, the connection is not (issue-log.md #3).
+        var lost = new DateTime(2026, 11, 24, 14, 48, 12, DateTimeKind.Utc);
+        PutInstance("Scout", "Scout-aaaaaa", "Primary", Now.AddSeconds(-5), lost);
+
+        var (connection, downSince) = new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now);
+
+        Assert.Equal("down", connection);
+        Assert.Equal(lost, downSince);
+    }
+
+    [Fact]
+    public void A_file_left_by_an_instance_that_is_gone_is_ignored()
+    {
+        PutInstance("Scout", "Scout-aaaaaa", "Primary", Now - InstanceRegistry.DeadAfter, null);
+
+        Assert.Equal((null, null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
+    public void The_Primary_is_the_one_asked()
+    {
+        var lost = new DateTime(2026, 12, 1, 15, 00, 0, DateTimeKind.Utc);
+        PutInstance("Scout", "Scout-passive", "Passive", Now.AddSeconds(-1), null);
+        PutInstance("Scout", "Scout-primary", "Primary", Now.AddSeconds(-5), lost, account: 49124666);
+
+        Assert.Equal(("down", lost), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
+    public void Another_bots_file_is_not_mistaken_for_this_one()
+    {
+        PutInstance("TM", "TM-aaaaaa", "Primary", Now.AddSeconds(-5), null);
+
+        Assert.Equal((null, null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
+    [Fact]
+    public void No_instances_folder_reports_nothing_rather_than_failing()
+    {
+        Assert.Equal((null, null), new StatusReport(Home, new FakeSystemd(new())).ConnectionOf("Scout", Now));
+    }
+
 }

@@ -67,6 +67,8 @@ return await BotRunner.RunAsync("AuditBot", args, async (bot, ct) =>
     bot.LogTap.Add(events);
 
     var registry = new InstanceRegistry(TradebotPaths.Instances, bot.Identity, bot.Log);
+    // The Status page tells a bot that is running from one that is working (open-code-pieces.md §3.1).
+    registry.ConnectionDownSince = () => bot.Connection.DownSinceUtc;
     foreach (var c in configs)
         registry.Register(c.Broker, c.AccountId, c.Symbols);
 

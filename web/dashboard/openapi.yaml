@@ -380,6 +380,8 @@ components:
               last_run_utc: { type: [string, 'null'] }
               last_result: { type: [string, 'null'], enum: [ok, failed, null] }
               next_run_utc: { type: [string, 'null'] }
+              connection: { type: [string, 'null'], enum: [up, down, null], description: 'a bot''s broker connection (dashboard.md §2.6); null when nothing reports it' }
+              down_since_utc: { type: [string, 'null'], description: since when that bot has had no connection; set only with connection=down }
         events:
           type: array
           description: today's warnings and errors, the newest 20

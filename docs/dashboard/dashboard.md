@@ -7,7 +7,7 @@
 | Item | Value |
 |---|---|
 | Status | **Live with Scout's and TM's data** (06-Nov-2026): build steps 0–5 done — Google sign-in for the owner (account pinned) and viewers, Claude's machine account, Users and Status pages, the 30-min data upload, the **Scout page (view only)**, the read-only **account snapshot**, the **Accounts** and **Trades** pages with trade pictures, and the **Trading conditions** and **Audit** pages; step 6, the **controls** (Symbols, Keep / Skip, Settings), built. Next: step 7, a few days' use (§8) |
-| Document version | v1.17 (22-Nov-2026) — history in §11 |
+| Document version | v1.18 (01-Dec-2026) — history in §11 |
 | Address | `https://trader.uzlabz.com` — people sign in with Google (owner `zia.zeeshan@gmail.com`; others watch once approved), machines with M2M sign-in (`claude`, administrator); API under `/api/` (§5) |
 | Hosting | Hostinger **web hosting**, plan "Unlimited" (PHP 8.3, MySQL, SSH), account `u624663837`, until 25-Jul-2027. No VPS (a rented Linux server) and no Node.js — so nothing of ours can run there all the time; the site is plain files (the screens) plus a small PHP API (§4.1) |
 | Design | [`dashboard-design-brief.md`](dashboard-design-brief.md) — the brief for Claude Design (screens, states, look); its result, [`design/`](design/HANDOFF.md) (tokens, screen sources, handoff notes), is the reference for the pages |
@@ -105,6 +105,16 @@ How the columns are worked out (step 5b, checked live on both demos 06-Nov-2026)
 - **Swap per lot per night:** in pips × pip value, or as a yearly % of the position's value ÷ 360; the weekday charged three times is shown.
 
 ### 2.6 Status
+
+**Is a bot really working?** (owner, 01-Dec-2026) Each bot card shows its broker connection beside its systemd state, because the two are not the same thing: in [issue #3](../issue-log.md#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026) Scout and TM sat for six days with a dead connection while this page said **running** for both. The bot publishes the state itself through its instance status file ([open-code-pieces §3.1](../open-code-pieces.md#31-a-connect-that-cannot-hang-and-the-watchdog-owner-30-nov-2026)); the upload copies it into `status.json` as `connection` (`up` / `down`) and `down_since_utc`.
+
+| What the card shows | When |
+|---|---|
+| *Broker: connected* | The bot has a ready connection — authenticated, and its first work after connecting done |
+| *Broker: no connection since HH:MM* and a red **no broker connection** chip | The bot is up but off the broker, from the moment it lost it (or from its start, if it never got one) |
+| *Broker: —* | Nothing to report: the bot is stopped, or no live status file names it (a build older than this one) |
+
+A bot that is running with no connection is the case this page used to hide, so the chip is red and sits next to the error and warning counts.
 
 | Shows | From |
 |---|---|
@@ -435,3 +445,4 @@ scripts/dashboard-api.sh GET /api/status                      # call the API as 
 | v1.15 | 07 Nov 2026 | Documents reorganised (owner, [shared](../shared.md) v1.13): this document, the design brief and `design/` moved to `docs/dashboard/` (with a [README](README.md)); the tokens test now reads `docs/dashboard/design/tokens.css`; Related line |
 | v1.16 | 09 Nov 2026 | **Settings in tabs** (owner, §2.2): Scout, Scout Lens, TM. First option of scope `scout`: *Trade with the daily direction* (§3.4, Scout v1.40), a working switch with its state. API: `POST /api/controls` takes scope `scout`, `GET` returns its value and state |
 | v1.17 | 22 Nov 2026 | **A picture on every setup** (§2.1, owner): setups that never became an order now carry their own picture ([Scout](../bots/scout/scout.md) §3.2), and the `skip` / `alert` / refused `place` rows — dropped until now because they have no order ID — appear as *Not placed · reason* on the card and in the timeline. Found on 22-Nov: twelve crypto setups on the page, no picture on any of them |
+| v1.18 | 01 Dec 2026 | **A bot's broker connection on the Status page** (§2.6, owner, [issue #3](../issue-log.md#3-both-bots-six-days-off-the-broker-without-noticing-24-nov-2026)): `connection` and `down_since_utc` per bot, so "running" can no longer hide a bot that reaches no broker ([Open Code Pieces](../open-code-pieces.md) v1.22) |

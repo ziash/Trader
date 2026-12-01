@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Trader.Core.Csv;
+using Trader.Core.Hosting;
 
 namespace Trader.DashboardExport;
 
@@ -34,7 +35,13 @@ public sealed record UnitStatus(
     string? Schedule = null,
     string? LastRunUtc = null,
     string? LastResult = null,
-    string? NextRunUtc = null);
+    string? NextRunUtc = null,
+
+    /// <summary>A bot's broker connection: "up", "down", or null when nothing reports it (dashboard.md §2.6).</summary>
+    string? Connection = null,
+
+    /// <summary>Since when that bot has had no connection; null unless <see cref="Connection"/> is "down".</summary>
+    string? DownSinceUtc = null);
 
 public sealed record EventLine(string TimeUtc, string Bot, string Level, string Message);
 
@@ -104,8 +111,10 @@ public sealed class StatusReport(string tradebotHome, ISystemd systemd)
             var pid = int.TryParse(u.GetValueOrDefault("MainPID"), out var p) ? p : 0;
             var build = BuildName((pid > 0 ? systemd.RunningFolder(pid) : null) ?? Path.Combine(tradebotHome, "bin", bot.LogPrefix), bot.LogPrefix);
             var lastLog = files.Count == 0 ? (DateTime?)null : files.Max(f => File.GetLastWriteTimeUtc(f.Path));
+            var (connection, downSince) = ConnectionOf(bot.LogPrefix, nowUtc);
             units.Add(new UnitStatus(bot.Name, "bot", state, UtcOrNull(since), build, UtcOrNull(lastLog),
-                botEvents.Count(e => e.Level == "error"), botEvents.Count(e => e.Level == "warning")));
+                botEvents.Count(e => e.Level == "error"), botEvents.Count(e => e.Level == "warning"),
+                Connection: connection, DownSinceUtc: UtcOrNull(downSince)));
         }
 
         DateTime? nextUpload = null;
@@ -138,6 +147,47 @@ public sealed class StatusReport(string tradebotHome, ISystemd systemd)
             null,
             [],
             ReadBrokerChoice());
+    }
+
+    private static readonly JsonSerializerOptions InstanceJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    /// <summary>
+    /// A bot's broker connection, as the bot itself last published it in its instance status file
+    /// (open-code-pieces.md §3.1): "up" while it has a ready connection, "down" with the moment it lost one, and
+    /// null when nothing reports it — the bot is stopped, or runs a build older than the field. The Primary's file
+    /// wins, then the freshest; files not written for <see cref="InstanceRegistry.DeadAfter"/> belong to instances
+    /// that are gone and are ignored.
+    /// </summary>
+    internal (string? Connection, DateTime? DownSince) ConnectionOf(string botName, DateTime nowUtc)
+    {
+        var dir = Path.Combine(tradebotHome, "run", "instances");
+        if (!Directory.Exists(dir))
+            return (null, null);
+
+        var found = new List<(bool Primary, DateTime Seen, DateTime? Down)>();
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+        {
+            InstanceRecord? record;
+            try
+            {
+                record = JsonSerializer.Deserialize<InstanceRecord>(File.ReadAllText(file), InstanceJson);
+            }
+            catch (Exception e) when (e is IOException or JsonException)
+            {
+                continue; // being written, or not ours to read
+            }
+            if (record is null || record.BotName != botName || nowUtc - record.LastSeenUtc >= InstanceRegistry.DeadAfter)
+                continue;
+            found.Add((record.Role == InstanceRole.Primary, record.LastSeenUtc, record.DownSinceUtc));
+        }
+
+        if (found.OrderByDescending(x => x.Primary).ThenByDescending(x => x.Seen).FirstOrDefault() is { Seen.Ticks: > 0 } best)
+            return (best.Down is null ? "up" : "down", best.Down);
+        return (null, null);
     }
 
     /// <summary>"brokerChoice" in ~/tradebot/config/dashboard.json; null until the owner has chosen (or the file is unreadable).</summary>
